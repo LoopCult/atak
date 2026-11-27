@@ -22,7 +22,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout AtakProcessor::createLayout(
     {
         const String id = bandId (b), n = names[b];
         l.add (std::make_unique<AudioParameterFloat> (ParameterID { "t_" + id, 1 }, n + " transient", NormalisableRange<float> (-24.0f, 24.0f, 0.1f), 0.0f, AudioParameterFloatAttributes().withLabel ("dB")));
-        l.add (std::make_unique<AudioParameterFloat> (ParameterID { "mk_" + id, 1 }, n + " makeup", NormalisableRange<float> (-12.0f, 12.0f, 0.1f), 0.0f, AudioParameterFloatAttributes().withLabel ("dB")));
+        l.add (std::make_unique<AudioParameterFloat> (ParameterID { "mk_" + id, 1 }, n + " makeup", NormalisableRange<float> (-24.0f, 24.0f, 0.1f), 0.0f, AudioParameterFloatAttributes().withLabel ("dB")));
         l.add (std::make_unique<AudioParameterBool> (ParameterID { "mu_" + id, 1 }, n + " mute", false));
         l.add (std::make_unique<AudioParameterBool> (ParameterID { "so_" + id, 1 }, n + " solo", false));
         l.add (std::make_unique<AudioParameterBool> (ParameterID { "by_" + id, 1 }, n + " bypass", false));
@@ -190,7 +190,7 @@ void AtakProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffe
         {
             autoTarget[b] = 1.0f;
             if (autoOn[b] && band[b].eIn > 1.0e-9 && band[b].eOut > 1.0e-10)
-                autoTarget[b] = std::pow (10.0f, juce::jlimit (-12.0f, 12.0f, (float) (10.0 * std::log10 (band[b].eIn / band[b].eOut))) / 20.0f);
+                autoTarget[b] = std::pow (10.0f, juce::jlimit (-24.0f, 24.0f, (float) (10.0 * std::log10 (band[b].eIn / band[b].eOut))) / 20.0f);
         }
 
         for (int i = start; i < start + len; ++i)
