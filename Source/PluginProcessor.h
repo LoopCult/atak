@@ -32,6 +32,9 @@ public:
     void setStateInformation (const void*, int) override;
 
     static constexpr int numBands = 4;                     // low, low-mid, mid, high
+    static constexpr double xoGap = 1.3;                   // every crossover stays at least this far above the one below
+    // the crossovers as they really work: raw values pushed up so they keep their order
+    void effectiveCrossovers (double out[3]) const;
     static const char* bandId (int b);
     void resetAllToDefaults();                             // the Init button: every parameter back to its default
     // hard clip at +-1 with first-order antiderivative anti-aliasing (no delay, and untouched below the ceiling)

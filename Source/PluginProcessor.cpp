@@ -118,13 +118,18 @@ void AtakProcessor::prepareToPlay (double sampleRate, int)
     colCount = 0;
 }
 
+void AtakProcessor::effectiveCrossovers (double out[3]) const
+{
+    for (int i = 0; i < 3; ++i) out[i] = pXo[i]->load();
+    for (int i = 1; i < 3; ++i) out[i] = juce::jmax (out[i], out[i - 1] * xoGap);
+}
+
 void AtakProcessor::updateCrossovers (bool force)
 {
     const int slope = juce::jlimit (0, 2, juce::roundToInt (pSlope->load()));
     // the crossovers keep their order, and stay below Nyquist
-    double target[3] = { pXo[0]->load(), pXo[1]->load(), pXo[2]->load() };
-    target[1] = juce::jmax (target[1], target[0] * 1.3);
-    target[2] = juce::jmax (target[2], target[1] * 1.3);
+    double target[3];
+    effectiveCrossovers (target);
     for (auto& t : target) t = juce::jmin (t, 0.42 * sr);
 
     for (int i = 0; i < 3; ++i)

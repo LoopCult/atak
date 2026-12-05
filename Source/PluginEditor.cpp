@@ -203,8 +203,10 @@ private:
 class XoChip : public juce::Component
 {
 public:
-    explicit XoChip (juce::RangedAudioParameter& p)
-        : param (p), att (p, [this] (float v) { value = v; repaint(); })
+    // eff: the value as it really works; lo / hi: how far the neighbouring crossovers let this one move (0 = no limit)
+    XoChip (juce::RangedAudioParameter& p, std::function<float()> eff, std::function<float()> lo, std::function<float()> hi)
+        : param (p), effective (std::move (eff)), lowLimit (std::move (lo)), highLimit (std::move (hi)),
+          att (p, [this] (float) { repaint(); })
     {
         att.sendInitialUpdate();
         setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
@@ -228,7 +230,7 @@ public:
 
     void resized() override { edit.setBounds (getLocalBounds()); }
 
-    void mouseDown (const juce::MouseEvent&) override { if (editing) return; startValue = value; dragging = true; att.beginGesture(); }
+    void mouseDown (const juce::MouseEvent&) override { if (editing) return; startValue = effective(); dragging = true; att.beginGesture(); }
     void mouseDrag (const juce::MouseEvent& e) override
     {
         if (! dragging) return;
@@ -239,7 +241,7 @@ public:
     void mouseDoubleClick (const juce::MouseEvent&) override
     {
         editing = true;
-        edit.setText (fmtHz (value), false);
+        edit.setText (fmtHz (effective()), false);
         edit.setVisible (true);
         edit.grabKeyboardFocus();
         edit.selectAll();
@@ -247,7 +249,7 @@ public:
     }
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& d) override
     {
-        if (d.deltaY != 0.0f) att.setValueAsCompleteGesture (limit (value * (d.deltaY > 0.0f ? 1.06f : 1.0f / 1.06f)));
+        if (d.deltaY != 0.0f) att.setValueAsCompleteGesture (limit (effective() * (d.deltaY > 0.0f ? 1.06f : 1.0f / 1.06f)));
     }
 
     void paint (juce::Graphics& g) override
@@ -259,14 +261,18 @@ public:
         g.setColour (cAccent);
         g.drawRoundedRectangle (r.reduced (0.5f), 4.0f, 1.0f);
         g.setFont (font (12.0f, true));
-        g.drawText (fmtHz (value), r.toNearestInt(), juce::Justification::centred);
+        g.drawText (fmtHz (effective()), r.toNearestInt(), juce::Justification::centred);
     }
 
 private:
     float limit (float v) const
     {
         const auto range = param.getNormalisableRange();
-        return juce::jlimit (range.start, range.end, v);
+        float lo = range.start, hi = range.end;
+        if (const float l = lowLimit()  ; l > 0.0f) lo = juce::jmax (lo, l);
+        if (const float h = highLimit() ; h > 0.0f) hi = juce::jmin (hi, h);
+        if (lo > hi) lo = hi = juce::jlimit (range.start, range.end, lo);
+        return juce::jlimit (lo, hi, v);
     }
 
     // accepts "3500", "3.5k", "3500 Hz"
@@ -286,7 +292,8 @@ private:
     }
 
     juce::RangedAudioParameter& param;
-    float value = 0.0f, startValue = 0.0f;
+    std::function<float()> effective, lowLimit, highLimit;
+    float startValue = 0.0f;
     bool editing = false, dragging = false;
     juce::TextEditor edit;
     juce::ParameterAttachment att;
@@ -453,7 +460,10 @@ AtakEditor::AtakEditor (AtakProcessor& p)
     static const char* xoIds[3] = { "xo1", "xo2", "xo3" };
     for (int i = 0; i < 3; ++i)
     {
-        chip[i] = std::make_unique<XoChip> (*st.getParameter (xoIds[i]));
+        chip[i] = std::make_unique<XoChip> (*st.getParameter (xoIds[i]),
+            [this, i] { double f[3]; proc.effectiveCrossovers (f); return (float) f[i]; },
+            [this, i] { double f[3]; proc.effectiveCrossovers (f); return i > 0 ? (float) (f[i - 1] * AtakProcessor::xoGap) : 0.0f; },
+            [this, i] { double f[3]; proc.effectiveCrossovers (f); return i < 2 ? (float) (f[i + 1] / AtakProcessor::xoGap) : 0.0f; });
         addAndMakeVisible (*chip[i]);
         xoAtt[i] = std::make_unique<juce::ParameterAttachment> (*st.getParameter (xoIds[i]), [this] (float) { repaint(); });
     }
@@ -575,8 +585,9 @@ void AtakEditor::paint (juce::Graphics& g)
     g.setFont (font (19.0f, true));
     g.drawText ("Atak", 48, 0, 200, 38, juce::Justification::centredLeft);
 
-    auto& st = proc.apvts;
-    const double f1 = *st.getRawParameterValue ("xo1"), f2 = *st.getRawParameterValue ("xo2"), f3 = *st.getRawParameterValue ("xo3");
+    double fx[3];
+    proc.effectiveCrossovers (fx);
+    const double f1 = fx[0], f2 = fx[1], f3 = fx[2];
     const juce::String dash = juce::String (juce::CharPointer_UTF8 (" \xe2\x80\x93 "));
     const juce::String ranges[nb] = { "20" + dash + fmtHz (f1), fmtHz (f1) + dash + fmtHz (f2),
                                       fmtHz (f2) + dash + fmtHz (f3), fmtHz (f3) + dash + "20k" };

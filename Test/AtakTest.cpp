@@ -76,6 +76,7 @@ static int snapshot (const juce::File& file, int width)
     auto p = make();
     setParam (*p, "t_lo", -12.0f); setParam (*p, "t_lm", 16.8f); setParam (*p, "t_md", 13.2f); setParam (*p, "t_hi", -7.2f);
     setParam (*p, "mk_hi", 2.4f);
+    if (std::getenv ("BADXO")) { setParam (*p, "xo1", 309.0f); setParam (*p, "xo2", 2408.0f); setParam (*p, "xo3", 500.0f); }      // out-of-order crossovers: the window must show what really works
     // a simple drum loop: kick, snare, hats, at 120 bpm
     std::mt19937 rng (7);
     std::uniform_real_distribution<float> noise (-1.0f, 1.0f);
@@ -187,6 +188,14 @@ int main (int argc, char** argv)
         const double da = db (burstWindows (*a).first / ref.first), dbb = db (burstWindows (*b).first / ref.first), dc = db (burstWindows (*c).first / ref.first);
         check (std::abs (da - dbb) < 0.6, "master +6 on top of band +6 acts like band +12 (" + juce::String (dbb, 1) + " vs " + juce::String (da, 1) + " dB)");
         check (std::abs (dc) < 0.6, "master -6 cancels band +6 (" + juce::String (dc, 1) + " dB)");
+    }
+
+    // 4b. crossovers keep their order: the labels and chips show the values that really work
+    {
+        auto p = make(); setParam (*p, "xo1", 500.0f); setParam (*p, "xo2", 300.0f); setParam (*p, "xo3", 500.0f);
+        double f[3]; p->effectiveCrossovers (f);
+        const bool ordered = f[0] == 500.0 && std::abs (f[1] - 650.0) < 0.5 && std::abs (f[2] - 845.0) < 0.5;
+        check (ordered, "crossovers out of order are pushed up: " + juce::String (f[0], 0) + " / " + juce::String (f[1], 0) + " / " + juce::String (f[2], 0) + " Hz");
     }
 
     // 5. mute and solo
