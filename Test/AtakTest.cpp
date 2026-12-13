@@ -1,4 +1,5 @@
 #include <juce_dsp/juce_dsp.h>
+#include <juce_audio_formats/juce_audio_formats.h>
 #include "../Source/PluginProcessor.h"
 #include "../Source/PluginEditor.h"
 #include <cstdio>
@@ -91,7 +92,27 @@ static int snapshot (const juce::File& file, int width)
         (void) bar;
         return (float) v;
     };
-    run (*p, 48000 * 2, drums);
+    // LOOP=file.wav (and START=seconds) plays a real loop instead of the synthetic drums (release screenshots)
+    std::vector<float> loop;
+    if (const char* lp = std::getenv ("LOOP"))
+    {
+        juce::AudioFormatManager fm; fm.registerBasicFormats();
+        if (std::unique_ptr<juce::AudioFormatReader> r { fm.createReaderFor (juce::File (lp)) })
+        {
+            juce::AudioBuffer<float> in (2, (int) r->lengthInSamples);
+            r->read (&in, 0, (int) r->lengthInSamples, 0, true, true);
+            loop.resize ((size_t) in.getNumSamples());
+            for (int i = 0; i < in.getNumSamples(); ++i)
+                loop[(size_t) i] = 0.5f * (in.getSample (0, i) + in.getSample (r->numChannels > 1 ? 1 : 0, i));
+        }
+    }
+    if (! loop.empty())
+    {
+        const long start = std::getenv ("START") ? (long) (juce::String (std::getenv ("START")).getDoubleValue() * kSr) : 0;
+        run (*p, 48000 * 2, [&] (long t) { return loop[(size_t) ((start + t) % (long) loop.size())]; });
+    }
+    else
+        run (*p, 48000 * 2, drums);
     std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
     ed->setVisible (true);
     if (width > 0) ed->setSize (width, juce::roundToInt ((float) width * 520.0f / 860.0f));
