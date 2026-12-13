@@ -151,20 +151,31 @@ public:
 class BandView : public juce::Component, private juce::Timer
 {
 public:
-    BandView (AtakProcessor& p, int bandIndex) : proc (p), band (bandIndex) { startTimerHz (30); }
+    BandView (AtakProcessor& p, int bandIndex) : proc (p), band (bandIndex) { startTimerHz (60); }
 
     void refresh()
     {
         const uint32_t w = proc.data.write.load (std::memory_order_acquire);
-        float peak = 1.0e-5f;
         for (int k = 0; k < atak::numHist; ++k)
         {
             const size_t idx = (size_t) ((w + (uint32_t) k) % (uint32_t) atak::numHist);
             pre[k]  = proc.data.hist[band][0][idx].load (std::memory_order_relaxed);
             post[k] = proc.data.hist[band][1][idx].load (std::memory_order_relaxed);
-            peak = juce::jmax (peak, pre[k], post[k]);
         }
-        scaleMax = peak > scaleMax ? peak : juce::jmax (peak, scaleMax * 0.985f);   // quick to follow louder, slow to let go
+
+        // the picture scrolls on a steady clock instead of jumping by whole columns each time the audio thread delivers a block:
+        // `pos` runs at the column rate, held between 0 and 12 columns behind the data that has really arrived (about 70 ms at most)
+        const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
+        if (! started) { started = true; lastTime = now; lastW = w; }
+        const double dt = juce::jlimit (0.0, 0.1, now - lastTime);
+        lastTime = now;
+        lastW = w;
+        double lag = (double) w - pos;
+        if (lag > 12.0 || lag < 0.0) { pos = (double) w - juce::jlimit (0.0, 12.0, lag > 12.0 ? 4.0 : 0.0); lag = (double) w - pos; }
+        const double rate = 1.0 + 0.03 * juce::jlimit (-1.0, 1.0, (lag - 4.0) / 4.0);        // drift back towards a lag of about 4 columns
+        pos = juce::jmin ((double) w, pos + dt / colSeconds * rate);
+        lagCols = (float) ((double) w - pos);
+
         repaint();
     }
 
@@ -172,14 +183,15 @@ public:
     {
         const auto b = getLocalBounds().toFloat();
         const float cy = b.getCentreY(), half = b.getHeight() * 0.5f - 2.0f;
+        const float dx = b.getWidth() / (float) (atak::numHist - 1);
+        const float shift = -lagCols * dx;                       // newest column sits `lagCols` left of the edge (a few pixels of empty space at most)
         auto draw = [&] (const float* v, juce::Colour colour)
         {
             juce::Path p;
             auto yOf = [&] (int i) { return half * std::sqrt (juce::jmin (1.0f, v[i] / scaleMax)); };
-            const float dx = b.getWidth() / (float) (atak::numHist - 1);
-            p.startNewSubPath (b.getX(), cy - yOf (0));
-            for (int i = 1; i < atak::numHist; ++i) p.lineTo (b.getX() + dx * (float) i, cy - yOf (i));
-            for (int i = atak::numHist - 1; i >= 0; --i) p.lineTo (b.getX() + dx * (float) i, cy + yOf (i));
+            p.startNewSubPath (b.getX() + shift, cy - yOf (0));
+            for (int i = 1; i < atak::numHist; ++i) p.lineTo (b.getX() + shift + dx * (float) i, cy - yOf (i));
+            for (int i = atak::numHist - 1; i >= 0; --i) p.lineTo (b.getX() + shift + dx * (float) i, cy + yOf (i));
             p.closeSubPath();
             g.setColour (colour);
             g.fillPath (p);
@@ -193,10 +205,15 @@ public:
 private:
     void timerCallback() override { refresh(); }
 
+    static constexpr double colSeconds = 0.006;
     AtakProcessor& proc;
     int band;
     float pre[atak::numHist] {}, post[atak::numHist] {};
-    float scaleMax = 1.0e-3f;
+    static constexpr float scaleMax = 1.0f;                  // fixed: full scale at the edge, so the height never moves by itself
+    float lagCols = 0.0f;
+    double pos = 0.0, lastTime = 0.0;
+    uint32_t lastW = 0;
+    bool started = false;
 };
 
 // The yellow tag on the border between two columns: drag up or down to move that crossover, double-click to type it.
@@ -397,6 +414,59 @@ private:
     juce::ParameterAttachment att;
 };
 
+// Double-click the number next to a small knob (the knob itself resets on double-click) and type an exact value ("-3.1", "-3,1 dB", "50 %"): Return sets it, Esc cancels.
+class ValueEdit : public juce::Component
+{
+public:
+    explicit ValueEdit (juce::Slider& s) : slider (s)
+    {
+        edit.setJustification (juce::Justification::centred);
+        edit.setFont (font (13.0f, true));
+        edit.setColour (juce::TextEditor::backgroundColourId, cBg);
+        edit.setColour (juce::TextEditor::textColourId, cAccent);
+        edit.setColour (juce::TextEditor::outlineColourId, cAccent);
+        edit.setColour (juce::TextEditor::focusedOutlineColourId, cAccent);
+        edit.setColour (juce::CaretComponent::caretColourId, cAccent);
+        edit.setColour (juce::TextEditor::highlightColourId, cAccent.withAlpha (0.3f));
+        edit.setIndents (2, 1);
+        edit.setInputRestrictions (10, "0123456789.,-+dBb% ");
+        edit.onReturnKey = [this] { commit(); };
+        edit.onEscapeKey = [this] { stop(); };
+        edit.onFocusLost = [this] { if (editing) commit(); };
+        edit.setVisible (false);
+        addChildComponent (edit);
+    }
+    void resized() override { edit.setBounds (getLocalBounds()); }
+
+    void mouseDoubleClick (const juce::MouseEvent&) override
+    {
+        editing = true;
+        edit.setText (juce::String (slider.getValue(), 1), false);
+        edit.setVisible (true);
+        edit.grabKeyboardFocus();
+        edit.selectAll();
+    }
+
+private:
+    void commit()
+    {
+        auto t = edit.getText().trim().replace (",", ".").replace ("dB", "").replace ("db", "").replace ("%", "").trim();
+        if (t.containsAnyOf ("0123456789"))
+            slider.setValue (juce::jlimit (slider.getMinimum(), slider.getMaximum(), t.getDoubleValue()), juce::sendNotificationSync);
+        stop();
+    }
+    void stop()
+    {
+        editing = false;
+        edit.setVisible (false);
+        if (auto* p = getParentComponent()) p->repaint();
+    }
+
+    juce::Slider& slider;
+    juce::TextEditor edit;
+    bool editing = false;
+};
+
 class LogoLink : public juce::Component
 {
 public:
@@ -442,6 +512,8 @@ AtakEditor::AtakEditor (AtakProcessor& p)
         setupKnob (mkKnob[b], bandColour[b], true, false);
         mkAtt[b] = std::make_unique<SliderAtt> (st, "mk_" + id, mkKnob[b]);
         mkKnob[b].textFromValueFunction = signed1 (" dB");
+        mkEdit[b] = std::make_unique<ValueEdit> (mkKnob[b]);
+        addAndMakeVisible (*mkEdit[b]);
 
         muteBtn[b].setButtonText ("M"); soloBtn[b].setButtonText ("S"); bypBtn[b].setButtonText ("B");
         for (auto* btn : { &muteBtn[b], &soloBtn[b], &bypBtn[b] })
@@ -479,6 +551,9 @@ AtakEditor::AtakEditor (AtakProcessor& p)
     setupKnob (outKnob, juce::Colour (0xff5b84e8), true, false);
     outAtt = std::make_unique<SliderAtt> (st, "out", outKnob);
     outKnob.textFromValueFunction = signed1 (" dB");
+    mixEdit = std::make_unique<ValueEdit> (mixKnob);
+    outEdit = std::make_unique<ValueEdit> (outKnob);
+    for (auto* e : { mixEdit.get(), outEdit.get() }) addAndMakeVisible (*e);
 
     slopeSel = std::make_unique<SegmentedChoice> (*st.getParameter ("slope"), juce::StringArray { "24", "12", "6" });
     addAndMakeVisible (*slopeSel);
@@ -535,6 +610,7 @@ void AtakEditor::resized()
         view[b]->setBounds (x + 10, y + 46, colW - 20, 166);
         tKnob[b].setBounds (cx - 46, y + 288 - 46, 92, 92);
         mkKnob[b].setBounds (x + 30 - 17, y + 382 - 17, 34, 34);
+        mkEdit[b]->setBounds (x + 50, y + 372, 56, 20);
         autoBtn[b].setBounds (x + colW - 14 - 44, y + 371, 44, 22);
         const int bw = (colW - 28 - 12) / 3;
         muteBtn[b].setBounds (x + 14, y + 420, bw, 30);
@@ -548,6 +624,8 @@ void AtakEditor::resized()
     const int mcx = masterX + colW / 2, my = colTop;
     meters->setBounds (masterX, my + 40, colW, 190);
     masterKnob.setBounds (mcx - 46, my + 288 - 46, 92, 92);
+    mixEdit->setBounds (masterX + 42 - 40, my + 388, 80, 16);
+    outEdit->setBounds (masterX + colW - 42 - 40, my + 388, 80, 16);
     mixKnob.setBounds (masterX + 42 - 15, my + 370 - 15, 30, 30);
     outKnob.setBounds (masterX + colW - 42 - 15, my + 370 - 15, 30, 30);
     slopeSel->setBounds (masterX + 14, my + 406, colW - 28, 24);
@@ -560,9 +638,9 @@ void AtakEditor::resized()
     if (getWidth() > 0)
         proc.editorWidth = getWidth();
     const auto scaleT = juce::AffineTransform::scale ((float) getWidth() / (float) W);
-    std::vector<juce::Component*> kids { &mixKnob, &outKnob, &masterKnob, &deltaBtn, &bypassBtn, &clipBtn, &initBtn, slopeSel.get(), logoLink.get(), meters.get() };
+    std::vector<juce::Component*> kids { mixEdit.get(), outEdit.get(), &mixKnob, &outKnob, &masterKnob, &deltaBtn, &bypassBtn, &clipBtn, &initBtn, slopeSel.get(), logoLink.get(), meters.get() };
     for (int b = 0; b < nb; ++b)
-        for (auto* c : std::vector<juce::Component*> { view[b].get(), &tKnob[b], &mkKnob[b], &muteBtn[b], &soloBtn[b], &bypBtn[b], &autoBtn[b] }) kids.push_back (c);
+        for (auto* c : std::vector<juce::Component*> { mkEdit[b].get(), view[b].get(), &tKnob[b], &mkKnob[b], &muteBtn[b], &soloBtn[b], &bypBtn[b], &autoBtn[b] }) kids.push_back (c);
     for (auto& c : chip) kids.push_back (c.get());
     for (auto* c : kids) c->setTransform (scaleT);
 }
@@ -584,6 +662,13 @@ void AtakEditor::paint (juce::Graphics& g)
     g.setColour (cText);
     g.setFont (font (19.0f, true));
     g.drawText ("Atak", 48, 0, 200, 38, juce::Justification::centredLeft);
+
+    // the version, quiet next to the name, so people can tell which one is installed (it comes from project(... VERSION ...) in CMake)
+    juce::GlyphArrangement ga;
+    ga.addLineOfText (font (19.0f, true), "Atak", 0.0f, 0.0f);
+    g.setColour (cDim);
+    g.setFont (font (11.0f));
+    g.drawText ("v" ATAK_VERSION, 48 + juce::roundToInt (ga.getBoundingBox (0, -1, true).getWidth()) + 8, 3, 80, 38, juce::Justification::centredLeft);
 
     double fx[3];
     proc.effectiveCrossovers (fx);

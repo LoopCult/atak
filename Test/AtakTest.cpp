@@ -77,6 +77,10 @@ static int snapshot (const juce::File& file, int width)
     auto p = make();
     setParam (*p, "t_lo", -12.0f); setParam (*p, "t_lm", 16.8f); setParam (*p, "t_md", 13.2f); setParam (*p, "t_hi", -7.2f);
     setParam (*p, "mk_hi", 2.4f);
+    // PARAMS="t_lo=6,t_md=-4,mk_hi=1" overrides any parameters (release screenshots with sensible settings)
+    if (const char* pr = std::getenv ("PARAMS"))
+        for (auto& kv : juce::StringArray::fromTokens (juce::String (pr), ",", ""))
+            if (kv.contains ("=")) setParam (*p, kv.upToFirstOccurrenceOf ("=", false, false).trim(), kv.fromFirstOccurrenceOf ("=", false, false).getFloatValue());
     if (std::getenv ("BADXO")) { setParam (*p, "xo1", 309.0f); setParam (*p, "xo2", 2408.0f); setParam (*p, "xo3", 500.0f); }      // out-of-order crossovers: the window must show what really works
     // a simple drum loop: kick, snare, hats, at 120 bpm
     std::mt19937 rng (7);

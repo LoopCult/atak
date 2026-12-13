@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.22)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version" FORCE)
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Build architectures" FORCE)
 
-project(Atak VERSION 1.0.2)
+project(Atak VERSION 1.1.0)
 
 set(CMAKE_CXX_STANDARD 17)
 
@@ -38,6 +38,7 @@ juce_add_plugin(Atak
 target_sources(Atak PRIVATE ${ATAK_SOURCES})
 
 target_compile_definitions(Atak PUBLIC
+    ATAK_VERSION="${PROJECT_VERSION}"
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0)
@@ -55,6 +56,7 @@ juce_add_console_app(AtakTest PRODUCT_NAME "AtakTest")
 set_target_properties(AtakTest PROPERTIES EXCLUDE_FROM_ALL TRUE)
 target_sources(AtakTest PRIVATE Test/AtakTest.cpp ${ATAK_SOURCES})
 target_compile_definitions(AtakTest PUBLIC
+    ATAK_VERSION="${PROJECT_VERSION}"
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_STANDALONE_APPLICATION=1

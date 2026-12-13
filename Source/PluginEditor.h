@@ -6,6 +6,7 @@ class BandView;
 class MeterView;
 class XoChip;
 class SegmentedChoice;
+class ValueEdit;
 
 class AtakEditor : public juce::AudioProcessorEditor
 {
@@ -28,6 +29,7 @@ private:
     std::unique_ptr<MeterView> meters;
     std::unique_ptr<XoChip> chip[3];
     std::unique_ptr<SegmentedChoice> slopeSel;
+    std::unique_ptr<ValueEdit> mkEdit[nb], mixEdit, outEdit;   // double-click the number beside a small knob to type an exact value
     std::unique_ptr<juce::Component> logoLink;
     std::unique_ptr<juce::ParameterAttachment> xoAtt[3];
     std::unique_ptr<juce::ResizableCornerComponent> corner;
